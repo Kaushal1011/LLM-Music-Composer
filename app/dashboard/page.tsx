@@ -16,19 +16,49 @@ export default function Dashboard() {
 	const [messages, setMessages] = useState<Msg[]>([]);
 	const [lastMelody, setLastMelody] = useState<EventTuple[] | null>(null);
 	const [lastPreset, setLastPreset] = useState<string | null>(null);
+	const [isLoading, setIsLoading] = useState(false);
+	const [error, setError] = useState<string | null>(null);
 
 	/* -------- core send ------------ */
 	const sendMsg = async (text: string) => {
-		setMessages((m) => [...m, { role: 'user', text }]);
-		const res = await fetch('/api/llm', { method: 'POST', body: JSON.stringify({ prompt: text }) });
-		const { melody, preset, reply }: { melody: MelodyJSON; preset: string; reply: string } = await res.json();
+		setIsLoading(true);
+		setError(null);
+		setMessages((m: Msg[]) => [...m, { role: 'user', text }]);
+		
+		try {
+			const res = await fetch('/api/llm', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+				},
+				body: JSON.stringify({ prompt: text }),
+			});
 
-		setMessages((m) => [...m, { role: 'ai', text: reply }]);
+			if (!res.ok) {
+				const errorData = await res.json().catch(() => ({ error: 'Unknown error occurred' }));
+				throw new Error(errorData.error || `Request failed with status ${res.status}`);
+			}
 
-		const seq = melody.map(([, note, start, dur]) => [start as number, { note, dur }]) satisfies EventTuple[];
-		setLastMelody(seq);
-		setLastPreset(preset);
-		playMelody(seq, preset);
+			const data = await res.json();
+			const { melody, preset, reply }: { melody: MelodyJSON; preset: string; reply: string } = data;
+
+			if (!melody || !Array.isArray(melody) || !preset || !reply) {
+				throw new Error('Invalid response format from server');
+			}
+
+			setMessages((m: Msg[]) => [...m, { role: 'ai', text: reply }]);
+
+			const seq = melody.map(([, note, start, dur]) => [start as number, { note, dur }]) satisfies EventTuple[];
+			setLastMelody(seq);
+			setLastPreset(preset);
+			playMelody(seq, preset);
+		} catch (err) {
+			const errorMessage = err instanceof Error ? err.message : 'Failed to generate melody. Please try again.';
+			setError(errorMessage);
+			setMessages((m: Msg[]) => [...m, { role: 'ai', text: `Error: ${errorMessage}` }]);
+		} finally {
+			setIsLoading(false);
+		}
 	};
 
 	/* -------- new buttons ---------- */
@@ -36,25 +66,35 @@ export default function Dashboard() {
 
 	const downloadMidi = () => {
 		if (!lastMelody) return;
-		const data = melodyToSMF(lastMelody); // 👈 new helper
-		const url = URL.createObjectURL(new Blob([data], { type: 'audio/midi' }));
-		const a = Object.assign(document.createElement('a'), {
-			href: url,
-			download: 'melody.mid',
-		});
-		a.click();
-		URL.revokeObjectURL(url);
+		try {
+			const data = melodyToSMF(lastMelody); // 👈 new helper
+			const url = URL.createObjectURL(new Blob([data], { type: 'audio/midi' }));
+			const a = Object.assign(document.createElement('a'), {
+				href: url,
+				download: 'melody.mid',
+			});
+			a.click();
+			URL.revokeObjectURL(url);
+		} catch (err) {
+			console.error('Failed to download MIDI:', err);
+			setError('Failed to download MIDI file. Please try again.');
+		}
 	};
 
 	const downloadSample = async () => {
 		if (!lastPreset) return;
-		const blob = await renderPresetSample(lastPreset);
-		const url = URL.createObjectURL(blob);
-		const a = document.createElement('a');
-		a.href = url;
-		a.download = `${lastPreset}-C5.wav`;
-		a.click();
-		URL.revokeObjectURL(url);
+		try {
+			const blob = await renderPresetSample(lastPreset);
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = `${lastPreset}-C5.wav`;
+			a.click();
+			URL.revokeObjectURL(url);
+		} catch (err) {
+			console.error('Failed to download sample:', err);
+			setError('Failed to download sample file. Please try again.');
+		}
 	};
 
 	/* -------- UI ------------------- */
@@ -69,6 +109,16 @@ export default function Dashboard() {
 			{/* right – visualizer + controls */}
 			<div className="flex-1 p-4">
 				<h2 className="font-semibold mb-2">Now playing 🎹</h2>
+				{error && (
+					<div className="mb-2 p-2 bg-red-100 dark:bg-red-900/20 border border-red-300 dark:border-red-700 rounded text-red-700 dark:text-red-400 text-sm">
+						{error}
+					</div>
+				)}
+				{isLoading && (
+					<div className="mb-2 p-2 bg-blue-100 dark:bg-blue-900/20 border border-blue-300 dark:border-blue-700 rounded text-blue-700 dark:text-blue-400 text-sm">
+						Generating melody...
+					</div>
+				)}
 
 				{lastMelody ? (
 					<>

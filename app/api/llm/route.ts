@@ -19,7 +19,24 @@ export async function POST(req: NextRequest) {
   }
   console.log(`Rate limit passed for ${ip}`)
 
-  const { prompt } = await req.json()
-  const data = await getMelody(prompt)
-  return NextResponse.json(data)
+  try {
+    const body = await req.json()
+    
+    if (!body || typeof body.prompt !== 'string' || body.prompt.trim().length === 0) {
+      return NextResponse.json(
+        { error: 'Invalid request: prompt is required and must be a non-empty string' },
+        { status: 400 }
+      )
+    }
+
+    const data = await getMelody(body.prompt)
+    return NextResponse.json(data)
+  } catch (err) {
+    console.error('Error in /api/llm:', err)
+    const errorMessage = err instanceof Error ? err.message : 'Internal server error'
+    return NextResponse.json(
+      { error: errorMessage },
+      { status: 500 }
+    )
+  }
 }

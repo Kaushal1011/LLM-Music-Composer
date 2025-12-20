@@ -1,6 +1,15 @@
 const APP_ID = process.env.APP_ID; // same as in the URL
-const ENDPOINT = `https://app.wordware.ai/api/released-app/${APP_ID}/run`;
+const WORDWARE_API_KEY = process.env.WORDWARE_API_KEY;
 
+if (!APP_ID) {
+    throw new Error('APP_ID environment variable is not set');
+}
+
+if (!WORDWARE_API_KEY) {
+    throw new Error('WORDWARE_API_KEY environment variable is not set');
+}
+
+const ENDPOINT = `https://app.wordware.ai/api/released-app/${APP_ID}/run`;
 
 const DECODER = new TextDecoder();
 
@@ -10,7 +19,7 @@ export async function getMelody(prompt: string) {
         method: "POST",
         headers: {
             "Content-Type": "application/json",
-            Authorization: `Bearer ${process.env.WORDWARE_API_KEY!}`,
+            Authorization: `Bearer ${WORDWARE_API_KEY}`,
         },
         body: JSON.stringify({
             inputs: { "Music Type instructions": prompt },
@@ -41,14 +50,28 @@ export async function getMelody(prompt: string) {
             buf = buf.slice(nl + 1);
 
             if (!line) continue;          // heartbeat / keep-alive
-            const envelope = JSON.parse(line).value;
+            
+            try {
+                const parsed = JSON.parse(line);
+                const envelope = parsed?.value;
 
-            // The payload we care about arrives in the *last* “outputs” envelope
-            if (envelope.type === "outputs") {
-                // Prefer the label you set in the Structured Generation node,
-                // else just grab the first entry.
-                const firstKey = Object.keys(envelope.values)[0];
-                final = envelope.values[firstKey];
+                if (!envelope || typeof envelope !== 'object') {
+                    continue;
+                }
+
+                // The payload we care about arrives in the *last* "outputs" envelope
+                if (envelope.type === "outputs" && envelope.values && typeof envelope.values === 'object') {
+                    // Prefer the label you set in the Structured Generation node,
+                    // else just grab the first entry.
+                    const firstKey = Object.keys(envelope.values)[0];
+                    if (firstKey) {
+                        final = envelope.values[firstKey];
+                    }
+                }
+            } catch (parseError) {
+                // Skip malformed JSON lines (could be partial data or keep-alive)
+                console.warn('Failed to parse JSON line:', parseError);
+                continue;
             }
         }
     }
@@ -57,14 +80,40 @@ export async function getMelody(prompt: string) {
 
     console.log("Final output:", final);
 
+    // Validate final object structure
+    if (!final || typeof final !== 'object') {
+        throw new Error("Invalid output format: expected an object");
+    }
+
+    if (typeof final.Reply !== 'string') {
+        throw new Error("Invalid output format: Reply is missing or not a string");
+    }
+
+    if (typeof final.Preset !== 'string') {
+        throw new Error("Invalid output format: Preset is missing or not a string");
+    }
+
+    if (!Array.isArray(final.Melody)) {
+        throw new Error("Invalid output format: Melody is missing or not an array");
+    }
+
     // Normalise to the shape your Tone.js code expects
     return {
         reply: final.Reply,
         preset: final.Preset,
-
         melody: final.Melody.map(
             // eslint-disable-next-line @typescript-eslint/no-explicit-any
-            (n: any) => [Number(n.ID), n.NoteIdentifier, n.StartTime, n.Duration]
+            (n: any) => {
+                if (!n || typeof n !== 'object') {
+                    throw new Error("Invalid melody note format");
+                }
+                return [
+                    Number(n.ID) || 0,
+                    n.NoteIdentifier || '',
+                    Number(n.StartTime) || 0,
+                    Number(n.Duration) || 0
+                ];
+            }
         ),
     };
 }
